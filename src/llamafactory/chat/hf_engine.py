@@ -183,9 +183,25 @@ class HuggingfaceEngine(BaseEngine):
             if isinstance(value, list) and isinstance(value[0], torch.Tensor):  # for pixtral inputs
                 value = torch.stack(value)  # assume they have same sizes
             elif (
-                isinstance(value, list) and isinstance(value[0], list) and isinstance(value[0][0], torch.Tensor)
+                isinstance(value, list)
+                and len(value) > 0
+                and isinstance(value[0], list)
+                and len(value[0]) > 0
+                and isinstance(value[0][0], torch.Tensor)
             ):  # for minicpmv inputs
-                value = torch.stack([torch.stack(v) for v in value])
+                try:
+                    # Attempt to stack tensors. This works if all images have identical resolutions/aspect ratios.
+                    # OPTIMIZATION: Try to create a single contiguous tensor (faster GPU transfer).
+                    value = torch.stack([torch.stack(v) for v in value])
+                except RuntimeError:
+                    # Fallback for MiniCPM-V "Adaptive Slicing".
+                    # If images have different shapes, torch.stack fails. 
+                    # The model natively supports receiving a List[List[Tensor]] in this scenario.
+                    # We must move to device manually here because we are skipping the generic logic below.
+                    value = [[t.to(model.device) for t in v] for v in value]
+                    gen_kwargs[key] = value
+                    continue
+
             elif not isinstance(value, torch.Tensor):
                 value = torch.tensor(value)
 
@@ -204,6 +220,8 @@ class HuggingfaceEngine(BaseEngine):
                 gen_kwargs["audio_feature_lens"] = mm_inputs["audio_feature_lens"]
 
             gen_kwargs.pop("image_sizes", None)
+            
+            gen_kwargs.pop("skip_image_idx", None) # Essential for MiniCPM-V 4.5 compatibility
 
         return gen_kwargs, prompt_length
 
